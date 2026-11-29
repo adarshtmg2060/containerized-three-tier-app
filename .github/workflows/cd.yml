@@ -123,7 +123,7 @@ jobs:
           strip_components: 1
 
       - name: Pull new images & roll out
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@v1.2.5
         env:
           IMAGE_REGISTRY: ${{ steps.img.outputs.registry }}
           IMAGE_TAG: ${{ steps.img.outputs.tag }}
