@@ -3,7 +3,7 @@
 # Gateway — Nginx reverse proxy, the single public entrypoint
 # Build context: app/
 # ─────────────────────────────────────────────────────────────────────────────
-FROM nginx:1.27-alpine
+FROM nginx:1.31-alpine
 
 LABEL org.opencontainers.image.title="neostore-gateway" \
       org.opencontainers.image.description="NeoStore Nginx reverse proxy" \
