@@ -3,7 +3,7 @@
 # Data tier — MySQL 8 with NeoStore server configuration baked in
 # Build context: app/
 # ─────────────────────────────────────────────────────────────────────────────
-FROM mysql:8.0
+FROM mysql:26.10
 
 LABEL org.opencontainers.image.title="neostore-database" \
       org.opencontainers.image.description="NeoStore MySQL 8 data tier" \
