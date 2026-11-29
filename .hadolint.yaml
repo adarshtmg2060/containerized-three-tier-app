@@ -1,0 +1,6 @@
+# Dockerfile linting rules — https://github.com/hadolint/hadolint
+failure-threshold: warning
+ignored:
+  # Pinning apk package versions breaks builds when Alpine rotates its repos;
+  # base images are pinned by major version and kept fresh by Dependabot instead.
+  - DL3018

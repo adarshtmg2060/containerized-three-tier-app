@@ -1,0 +1,12 @@
+{
+  "name": "neostore-screenshots",
+  "private": true,
+  "type": "module",
+  "description": "Captures README screenshots from a running NeoStore stack",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}

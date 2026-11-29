@@ -1,0 +1,196 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CI — runs on every push and pull request
+#
+#   build ──────────────┐
+#   dockerfile-lint ────┼──► compose-e2e (full 3-tier stack + smoke tests)
+#   dependency-audit    │
+#                       └──► image-scan (Trivy, results → GitHub Security tab)
+# ─────────────────────────────────────────────────────────────────────────────
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  # ── 1. Install, validate schema, syntax-check API, type-check + build web ──
+  build:
+    name: Build & type-check
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: mysql://ci:ci@localhost:3306/neostore
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies (lockfile)
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate Prisma schema
+        run: npx prisma validate --schema server/prisma/schema.prisma
+
+      - name: Generate Prisma client
+        run: npx prisma generate --schema server/prisma/schema.prisma
+
+      - name: Syntax-check API sources
+        run: find server/src server/prisma -name '*.js' -print0 | xargs -0 -n1 node --check
+
+      - name: Build Next.js client (includes TypeScript type-check)
+        run: npm run build
+
+  # ── 2. Dockerfile best-practice linting ─────────────────────────────────────
+  dockerfile-lint:
+    name: Lint Dockerfiles
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        dockerfile: [app/server/Dockerfile, app/client/Dockerfile]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ matrix.dockerfile }}
+          config: .hadolint.yaml
+
+  # ── 3. Known-vulnerability check on production dependencies ─────────────────
+  dependency-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Audit production dependencies (fail on critical)
+        run: npm audit --omit=dev --audit-level=critical
+
+  # ── 4. Spin up the real 3-tier stack and test it end-to-end ─────────────────
+  compose-e2e:
+    name: Docker Compose E2E
+    runs-on: ubuntu-latest
+    needs: [build, dockerfile-lint]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Validate compose files
+        run: |
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+
+      - name: Build & start stack (mysql → migrate → server → client)
+        run: docker compose up -d --build --wait --wait-timeout 300
+
+      - name: Show container status
+        run: docker compose ps -a
+
+      - name: Smoke tests
+        run: sh ../scripts/smoke-test.sh
+
+      - name: Re-run migrate job (schema sync + seed must be idempotent)
+        run: docker compose run --rm migrate
+
+      - name: Verify network isolation (web tier cannot reach DB)
+        run: |
+          if docker compose exec -T client sh -c 'nc -z -w 2 mysql 3306'; then
+            echo "client container can reach mysql — network segmentation broken"; exit 1
+          fi
+          echo "OK: client → mysql blocked"
+
+      - name: Verify containers run as non-root
+        run: |
+          for svc in server client; do
+            user=$(docker compose exec -T "$svc" whoami)
+            echo "$svc runs as: $user"
+            [ "$user" != "root" ] || exit 1
+          done
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  # ── 5. Container image vulnerability scan ───────────────────────────────────
+  image-scan:
+    name: Trivy image scan (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: server
+            dockerfile: server/Dockerfile
+            target: runtime
+          - image: client
+            dockerfile: client/Dockerfile
+            target: runtime
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          load: true
+          tags: neostore-${{ matrix.image }}:ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Scan — fail on fixable CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: neostore-${{ matrix.image }}:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+      - name: Scan — full report (SARIF)
+        if: always()
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: neostore-${{ matrix.image }}:ci
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+
+      - name: Upload to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-${{ matrix.image }}

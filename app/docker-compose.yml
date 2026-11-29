@@ -1,0 +1,127 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# NeoStore — three-tier stack (local / dev)
+#
+#   docker compose up -d --build     # one command: DB → schema + seed → API → web
+#
+# Values come from app/.env (copy .env.example). Defaults below are for local
+# use only — override every secret before deploying anywhere public.
+# Production overlay (nginx gateway, registry images): docker-compose.prod.yml
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: neostore
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  # ── Data tier ──────────────────────────────────────────────────────────────
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-neostore}
+    ports:
+      - '${MYSQL_HOST_PORT:-3307}:3306'
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h localhost -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    logging: *default-logging
+
+  # One-shot job: sync the Prisma schema to MySQL and (optionally) seed demo data.
+  # The API only starts after this exits successfully.
+  migrate:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: migrate
+    image: ${IMAGE_REGISTRY:-neostore}/neostore-migrate:${IMAGE_TAG:-local}
+    restart: 'no'
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: mysql://root:${MYSQL_ROOT_PASSWORD:-password}@mysql:3306/${MYSQL_DATABASE:-neostore}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+    networks: [backend]
+    logging: *default-logging
+
+  # ── Application tier ───────────────────────────────────────────────────────
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: runtime
+    image: ${IMAGE_REGISTRY:-neostore}/neostore-server:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: mysql://root:${MYSQL_ROOT_PASSWORD:-password}@mysql:3306/${MYSQL_DATABASE:-neostore}
+      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      PORT: 4000
+      NODE_ENV: production
+      CLIENT_URL: ${CLIENT_URL:-http://localhost:3000}
+      RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-300}
+    ports:
+      - '${API_HOST_PORT:-4000}:4000'
+    networks: [backend, frontend]
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health >/dev/null || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 512M }
+    logging: *default-logging
+
+  # ── Presentation tier ──────────────────────────────────────────────────────
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+      args:
+        # Inlined into the browser bundle at build time — must be reachable from the browser
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api}
+    image: ${IMAGE_REGISTRY:-neostore}/neostore-client:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - '${WEB_HOST_PORT:-3000}:3000'
+    networks: [frontend]
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 512M }
+    logging: *default-logging
+
+networks:
+  # client ↔ server only; the database is not reachable from the web tier
+  frontend:
+  # server ↔ mysql (+ migrate job)
+  backend:
+
+volumes:
+  mysql_data:

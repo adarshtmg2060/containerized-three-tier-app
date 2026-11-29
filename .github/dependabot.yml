@@ -1,0 +1,30 @@
+# Automated dependency updates — every PR goes through the CI pipeline.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /app
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    groups:
+      prisma:
+        patterns: ['prisma', '@prisma/*']
+      next-react:
+        patterns: ['next', 'react', 'react-dom', '@types/react*']
+      dev-tooling:
+        dependency-type: development
+
+  - package-ecosystem: docker
+    directory: /app/server
+    schedule: { interval: weekly }
+
+  - package-ecosystem: docker
+    directory: /app/client
+    schedule: { interval: weekly }
+
+  - package-ecosystem: docker-compose
+    directory: /app
+    schedule: { interval: weekly }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }

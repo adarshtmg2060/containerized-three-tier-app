@@ -1,0 +1,22 @@
+{
+  "name": "neostore",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Single-vendor e-commerce platform: Express + Prisma + MySQL and Next.js (Neobrutalism)",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev -w server\" \"npm:dev -w client\"",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "setup:db": "npm run prisma:generate -w server && npm run prisma:migrate -w server && npm run seed -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

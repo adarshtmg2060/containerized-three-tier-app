@@ -1,0 +1,156 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CD — build, tag and publish images to GitHub Container Registry (GHCR),
+#      then (optionally) deploy to a Docker host over SSH.
+#
+#   push to main  → ghcr.io/<owner>/neostore-{server,client,migrate}:{sha-xxxxxxx, main, latest}
+#   tag v1.2.3    → … :1.2.3, :1.2
+#
+# Deployment is opt-in: set the repository variable DEPLOY_ENABLED=true and the
+# secrets/variables listed in docs/CI-CD.md. Until then only images are published.
+# ─────────────────────────────────────────────────────────────────────────────
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish ${{ matrix.image }} image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - image: neostore-server
+            dockerfile: server/Dockerfile
+            target: runtime
+          - image: neostore-migrate
+            dockerfile: server/Dockerfile
+            target: migrate
+          - image: neostore-client
+            dockerfile: client/Dockerfile
+            target: runtime
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags & OCI labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=sha,format=short
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build & push (multi-arch, SBOM + provenance)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          file: app/${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.PUBLIC_URL || 'http://localhost' }}/api
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  deploy:
+    name: Deploy to production host
+    runs-on: ubuntu-latest
+    needs: publish
+    if: vars.DEPLOY_ENABLED == 'true'
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image coordinates
+        id: img
+        run: |
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Copy compose bundle to host
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          source: app/docker-compose.yml,app/docker-compose.prod.yml,app/nginx/nginx.conf
+          target: ${{ vars.DEPLOY_PATH || '/opt/neostore' }}
+          strip_components: 1
+
+      - name: Pull new images & roll out
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          IMAGE_REGISTRY: ${{ steps.img.outputs.registry }}
+          IMAGE_TAG: ${{ steps.img.outputs.tag }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/neostore' }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          envs: IMAGE_REGISTRY,IMAGE_TAG,GHCR_USER,GHCR_TOKEN,DEPLOY_PATH
+          script: |
+            set -e
+            cd "$DEPLOY_PATH"
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            export IMAGE_REGISTRY IMAGE_TAG
+            COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml"
+            $COMPOSE pull
+            $COMPOSE up -d --no-build --wait --wait-timeout 300
+            $COMPOSE ps
+            docker image prune -f
+            docker logout ghcr.io
+
+      - name: Post-deploy health check
+        run: |
+          for i in $(seq 1 10); do
+            curl -fsS "${{ vars.PUBLIC_URL }}/health" && exit 0
+            sleep 6
+          done
+          echo "Health check failed"; exit 1
