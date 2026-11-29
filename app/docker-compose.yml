@@ -1,11 +1,18 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # NeoStore — three-tier stack (local / dev)
 #
-#   docker compose up -d --build     # one command: DB → schema + seed → API → web
+#   docker compose up -d --build --wait
 #
-# Values come from app/.env (copy .env.example). Defaults below are for local
-# use only — override every secret before deploying anywhere public.
-# Production overlay (nginx gateway, registry images): docker-compose.prod.yml
+# One folder + one Dockerfile per service:
+#   database/  → database   (MySQL 8, data tier)
+#   server/    → migrate    (one-shot schema sync + seed)
+#   server/    → server     (Express API, application tier)
+#   client/    → client     (Next.js, presentation tier)
+#   nginx/     → gateway    (reverse proxy — added by docker-compose.prod.yml)
+#
+# Healthchecks are defined in each Dockerfile (HEALTHCHECK), so the images are
+# self-describing under any orchestrator. Values come from app/.env; defaults
+# below are for local use only.
 # ─────────────────────────────────────────────────────────────────────────────
 
 name: neostore
@@ -16,29 +23,33 @@ x-logging: &default-logging
     max-size: '10m'
     max-file: '3'
 
+x-database-url: &database-url mysql://${MYSQL_USER:-neostore}:${MYSQL_PASSWORD:-neostore}@database:3306/${MYSQL_DATABASE:-neostore}
+
 services:
   # ── Data tier ──────────────────────────────────────────────────────────────
-  mysql:
-    image: mysql:8.0
+  database:
+    build:
+      context: .
+      dockerfile: database/Dockerfile
+    image: ${IMAGE_REGISTRY:-neostore}/neostore-database:${IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-password}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-neostore}
+      MYSQL_USER: ${MYSQL_USER:-neostore}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-neostore}
     ports:
       - '${MYSQL_HOST_PORT:-3307}:3306'
     volumes:
       - mysql_data:/var/lib/mysql
     networks: [backend]
-    healthcheck:
-      test: ['CMD-SHELL', 'mysqladmin ping -h localhost -uroot -p"$$MYSQL_ROOT_PASSWORD" --silent']
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: '1.0', memory: 1G }
     logging: *default-logging
 
-  # One-shot job: sync the Prisma schema to MySQL and (optionally) seed demo data.
-  # The API only starts after this exits successfully.
+  # One-shot job: sync the Prisma schema and (optionally) seed demo data.
+  # The API only starts after this exits 0.
   migrate:
     build:
       context: .
@@ -47,10 +58,10 @@ services:
     image: ${IMAGE_REGISTRY:-neostore}/neostore-migrate:${IMAGE_TAG:-local}
     restart: 'no'
     depends_on:
-      mysql:
+      database:
         condition: service_healthy
     environment:
-      DATABASE_URL: mysql://root:${MYSQL_ROOT_PASSWORD:-password}@mysql:3306/${MYSQL_DATABASE:-neostore}
+      DATABASE_URL: *database-url
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
     networks: [backend]
     logging: *default-logging
@@ -64,12 +75,12 @@ services:
     image: ${IMAGE_REGISTRY:-neostore}/neostore-server:${IMAGE_TAG:-local}
     restart: unless-stopped
     depends_on:
-      mysql:
+      database:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
     environment:
-      DATABASE_URL: mysql://root:${MYSQL_ROOT_PASSWORD:-password}@mysql:3306/${MYSQL_DATABASE:-neostore}
+      DATABASE_URL: *database-url
       JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
       PORT: 4000
@@ -79,12 +90,6 @@ services:
     ports:
       - '${API_HOST_PORT:-4000}:4000'
     networks: [backend, frontend]
-    healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health >/dev/null || exit 1']
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 15s
     deploy:
       resources:
         limits: { cpus: '1.0', memory: 512M }
@@ -106,22 +111,19 @@ services:
     ports:
       - '${WEB_HOST_PORT:-3000}:3000'
     networks: [frontend]
-    healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1']
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 20s
     deploy:
       resources:
         limits: { cpus: '1.0', memory: 512M }
     logging: *default-logging
 
 networks:
-  # client ↔ server only; the database is not reachable from the web tier
+  # client ↔ server (↔ gateway). The database is not attached.
   frontend:
-  # server ↔ mysql (+ migrate job)
+    name: neostore_frontend
+  # server ↔ database (+ migrate job)
   backend:
+    name: neostore_backend
 
 volumes:
   mysql_data:
+    name: neostore_mysql_data

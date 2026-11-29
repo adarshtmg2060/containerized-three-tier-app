@@ -60,6 +60,8 @@ sudo mkdir -p /opt/neostore && sudo chown $USER /opt/neostore
 cat > /opt/neostore/.env <<'EOF'
 MYSQL_ROOT_PASSWORD=<long random string>
 MYSQL_DATABASE=neostore
+MYSQL_USER=neostore
+MYSQL_PASSWORD=<another long random string>   # API's least-privilege DB account
 JWT_SECRET=<64+ char random string>     # openssl rand -hex 32
 PUBLIC_URL=http://<server-ip-or-domain>
 SEED_DEMO_DATA=true                     # true for a demo site, false for a real store
@@ -72,7 +74,7 @@ chmod 600 /opt/neostore/.env
 Configure the variables and secrets listed in [CI-CD.md → Setup checklist](CI-CD.md#setup-checklist-github). After that, every merge to `main`:
 
 1. builds and publishes images to GHCR
-2. copies the compose bundle to `/opt/neostore`
+2. copies the compose files and DB backup scripts to `/opt/neostore` (all service config is baked into the images)
 3. pulls the images for that exact commit (`sha-xxxxxxx`) and restarts with zero manual steps
 4. checks `PUBLIC_URL/health`
 
@@ -90,7 +92,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --
 
 ### 3.5 Add HTTPS (recommended)
 
-The quickest path is to put **Cloudflare** (proxy mode) or **Caddy** in front of port 80. The alternative is to add a Certbot sidecar and a `listen 443 ssl` block to `nginx/nginx.conf`. HTTPS automation is on the [roadmap](ROADMAP.md).
+The quickest path is to put **Cloudflare** (proxy mode) or **Caddy** in front of port 80. The alternative is to add a Certbot sidecar and a `listen 8443 ssl` server block to `app/nginx/conf.d/default.conf`.
 
 ---
 
@@ -101,16 +103,20 @@ The quickest path is to put **Cloudflare** (proxy mode) or **Caddy** in front of
 | Status / health | `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps` |
 | Logs | `docker compose … logs -f --tail=100 server` |
 | Roll back | `IMAGE_TAG=sha-<previous> docker compose … up -d --no-build --wait` |
-| DB backup | `docker compose exec mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" neostore' > backup-$(date +%F).sql` |
-| DB restore | `docker compose exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" neostore' < backup.sql` |
+| DB backup | `COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prod.yml" sh database/scripts/backup.sh` → `backups/*.sql.gz` |
+| DB restore | `COMPOSE="…" sh database/scripts/restore.sh backups/neostore-<timestamp>.sql.gz` |
+| Nginx access logs (JSON) | `docker compose … logs -f gateway` |
 | Re-run schema sync | `docker compose … run --rm migrate` |
+| Shell in a container | `docker compose … exec server sh` |
+| Rebuild one tier | `docker compose up -d --build client` (needed after changing `NEXT_PUBLIC_API_URL`) |
+| Stop / wipe data | `docker compose … down` / `down -v` |
 | Resource usage | `docker stats` |
 
 ## Production hardening checklist
 
-- [ ] Strong `MYSQL_ROOT_PASSWORD` and `JWT_SECRET` in a `chmod 600` `.env`
+- [ ] Strong `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` and `JWT_SECRET` in a `chmod 600` `.env`
 - [ ] `SEED_DEMO_DATA=false` for a real store (or change the demo passwords)
 - [ ] HTTPS in front of the gateway
 - [ ] SSH restricted to your IP, key-only auth
-- [ ] Scheduled `mysqldump` to off-host storage (S3 / Backblaze)
+- [ ] Cron `database/scripts/backup.sh` and copy dumps off-host (S3 / Backblaze)
 - [ ] `production` environment protection rule (manual approval) in GitHub

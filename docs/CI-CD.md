@@ -11,7 +11,7 @@ flowchart LR
         b["Build & type-check<br/>npm ci · prisma validate/generate<br/>node --check · next build"]
         l["Lint Dockerfiles<br/>hadolint (matrix)"]
         a["npm audit<br/>prod deps, fail on critical"]
-        e["Docker Compose E2E<br/>full stack up --wait<br/>smoke tests · idempotent migrate<br/>network isolation · non-root"]
+        e["Docker Compose E2E<br/>dev + prod topology up --wait<br/>smoke tests ×2 · idempotent migrate<br/>network isolation · non-root · least-privilege DB"]
         s["Trivy image scan<br/>fail on fixable CRITICAL<br/>SARIF → Security tab"]
         b --> e
         l --> e
@@ -22,7 +22,7 @@ flowchart LR
 
     subgraph CD["CD — .github/workflows/cd.yml"]
         direction TB
-        p["Publish images (matrix ×3)<br/>buildx multi-arch amd64+arm64<br/>SBOM + provenance + attestation"]
+        p["Publish images (matrix ×5)<br/>buildx multi-arch amd64+arm64<br/>SBOM + provenance + attestation"]
         r[("GHCR<br/>ghcr.io/&lt;owner&gt;/neostore-*")]
         d["Deploy (opt-in)<br/>scp compose bundle → ssh<br/>pull · up --wait · prune"]
         h["Post-deploy<br/>health check"]
@@ -39,10 +39,10 @@ Runs on every push and pull request to `main` (doc-only changes are skipped).
 | Job | What it proves |
 | --- | --- |
 | **Build & type-check** | Dependencies install from the lockfile, the Prisma schema is valid, every API file parses, and the Next.js app compiles with no TypeScript errors |
-| **Lint Dockerfiles** | Both Dockerfiles follow [hadolint](https://github.com/hadolint/hadolint) best practices (config: `.hadolint.yaml`) |
+| **Lint Dockerfiles** | All four Dockerfiles follow [hadolint](https://github.com/hadolint/hadolint) best practices (config: `.hadolint.yaml`) |
 | **npm audit** | No critical known vulnerabilities in production dependencies |
-| **Docker Compose E2E** | The real stack (MySQL → migrate → API → web) builds and reaches **healthy**. [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) passes (health, catalog, login, RBAC deny/allow, pages render). The migrate job is **idempotent** (it runs a second time). The web tier **cannot reach the DB**. Containers **don't run as root**. Logs are dumped on failure |
-| **Trivy image scan** | Runtime images have no *fixable* CRITICAL CVEs. The full HIGH+CRITICAL report is uploaded to **Security → Code scanning** |
+| **Docker Compose E2E** | The real stack (database → migrate → API → web) builds and reaches **healthy**, first in dev topology, then in the production topology behind Nginx. [`scripts/smoke-test.sh`](../scripts/smoke-test.sh) passes (health, catalog, login, RBAC deny/allow, pages render). The migrate job is **idempotent** (it runs a second time). The web tier **cannot reach the DB**. Containers **don't run as root**, the API **doesn't use the DB root account**, and in prod **only the gateway publishes a port**. Logs are dumped on failure |
+| **Trivy image scan** | The `server` and `client` runtime images have no *fixable* CRITICAL CVEs. The full HIGH+CRITICAL report is uploaded to **Security → Code scanning** |
 
 Concurrency is set so a newer push cancels the older run on the same branch. Buildx layer caches are stored in the GitHub Actions cache (`type=gha`).
 
@@ -52,13 +52,15 @@ Runs on push to `main`, on tags `v*.*.*`, or manually.
 
 ### Publish
 
-Builds three images in parallel:
+Builds five images in parallel:
 
 | Image | Source |
 | --- | --- |
 | `ghcr.io/<owner>/neostore-server` | `server/Dockerfile` target `runtime` |
 | `ghcr.io/<owner>/neostore-migrate` | `server/Dockerfile` target `migrate` |
 | `ghcr.io/<owner>/neostore-client` | `client/Dockerfile` target `runtime` |
+| `ghcr.io/<owner>/neostore-gateway` | `nginx/Dockerfile` |
+| `ghcr.io/<owner>/neostore-database` | `database/Dockerfile` |
 
 Tags come from `docker/metadata-action`:
 
@@ -73,7 +75,7 @@ Each image is built for **linux/amd64 and linux/arm64** (so it runs on Graviton 
 
 Skipped unless the repository variable `DEPLOY_ENABLED` is `true`. When enabled, it:
 
-1. copies `docker-compose.yml`, `docker-compose.prod.yml`, and `nginx/nginx.conf` to the server
+1. copies `docker-compose.yml` and `docker-compose.prod.yml` to the server (all config is baked into the images)
 2. logs in to GHCR with the short-lived `GITHUB_TOKEN`
 3. runs `docker compose pull` and `up -d --no-build --wait`, pinned to the **immutable `sha-` tag** of this commit
 4. prunes old images, then checks `${PUBLIC_URL}/health` from the runner
@@ -107,11 +109,11 @@ The server also needs `DEPLOY_PATH/.env` with real secrets. See [DEPLOYMENT.md](
 
 | File | Purpose |
 | --- | --- |
-| `.github/dependabot.yml` | Weekly PRs for npm (grouped: Prisma, Next/React, dev tooling), Docker base images, Compose images, and GitHub Actions |
+| `.github/dependabot.yml` | Weekly PRs for npm (grouped: Prisma, Next/React, dev tooling), Docker base images of all four Dockerfiles, and GitHub Actions |
 | `.github/pull_request_template.md` | Tier checklist + "stack starts, smoke test passes, no secrets" |
 | `.hadolint.yaml` | Dockerfile lint policy |
 | `scripts/smoke-test.sh` | Same E2E checks locally and in CI |
-| `scripts/screenshots/` | Playwright script that regenerates every README screenshot from a running stack |
+| `scripts/screenshots/` | Playwright scripts that regenerate the UI screenshots and the `docker` output screenshots from a running stack |
 
 ## Run the pipeline checks locally
 

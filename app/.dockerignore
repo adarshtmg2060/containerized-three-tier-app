@@ -5,3 +5,7 @@
 **/.env
 **/.env.local
 **/dist
+**/README.md
+**/.env.example
+**/tsconfig.tsbuildinfo
+docker-compose*.yml

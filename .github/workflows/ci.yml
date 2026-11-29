@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dockerfile: [app/server/Dockerfile, app/client/Dockerfile]
+        dockerfile: [app/server/Dockerfile, app/client/Dockerfile, app/nginx/Dockerfile, app/database/Dockerfile]
     steps:
       - uses: actions/checkout@v4
       - uses: hadolint/hadolint-action@v3.1.0
@@ -101,7 +101,7 @@ jobs:
           docker compose config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 
-      - name: Build & start stack (mysql → migrate → server → client)
+      - name: Build & start stack (database → migrate → server → client)
         run: docker compose up -d --build --wait --wait-timeout 300
 
       - name: Show container status
@@ -115,26 +115,48 @@ jobs:
 
       - name: Verify network isolation (web tier cannot reach DB)
         run: |
-          if docker compose exec -T client sh -c 'nc -z -w 2 mysql 3306'; then
-            echo "client container can reach mysql — network segmentation broken"; exit 1
+          if docker compose exec -T client sh -c 'nc -z -w 2 database 3306'; then
+            echo "client container can reach the database — network segmentation broken"; exit 1
           fi
-          echo "OK: client → mysql blocked"
+          echo "OK: client → database blocked"
+
+      - name: Verify the API uses the least-privilege DB account (not root)
+        run: docker compose exec -T server sh -c 'case "$DATABASE_URL" in mysql://root:*) exit 1;; esac'
+
+      - name: Production overlay — start behind the Nginx gateway
+        env:
+          GATEWAY_HOST_PORT: 8080
+          PUBLIC_URL: http://localhost:8080
+          SEED_DEMO_DATA: 'true'
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait --wait-timeout 300
+
+      - name: Production overlay — smoke tests through the gateway
+        env:
+          WEB_URL: http://localhost:8080
+          API_URL: http://localhost:8080
+        run: sh ../scripts/smoke-test.sh
+
+      - name: Production overlay — only the gateway is published
+        run: |
+          docker ps --filter label=com.docker.compose.project=neostore --format 'table {{.Names}}\t{{.Ports}}'
+          leaked=$(docker ps --filter label=com.docker.compose.project=neostore --format '{{.Names}} {{.Ports}}' | grep -v gateway | grep -c -- '->' || true)
+          [ "$leaked" -eq 0 ]
 
       - name: Verify containers run as non-root
         run: |
-          for svc in server client; do
-            user=$(docker compose exec -T "$svc" whoami)
+          for svc in server client gateway; do
+            user=$(docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T "$svc" whoami)
             echo "$svc runs as: $user"
             [ "$user" != "root" ] || exit 1
           done
 
       - name: Dump logs on failure
         if: failure()
-        run: docker compose logs --no-color
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --no-color
 
       - name: Tear down
         if: always()
-        run: docker compose down -v
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml down -v
 
   # ── 5. Container image vulnerability scan ───────────────────────────────────
   image-scan:

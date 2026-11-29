@@ -6,7 +6,7 @@ NeoStore is a classic **three-tier architecture**. Each tier runs in its own con
 | --- | --- | --- | --- |
 | **Presentation** | `client` | UI, routing, client state (auth, cart, toasts) | Next.js 15 (App Router), React 18, TypeScript, Tailwind CSS |
 | **Application** | `server` | REST API, business rules, auth/RBAC, validation | Node.js 20, Express 4, Zod, JWT, bcrypt |
-| **Data** | `mysql` | Durable storage, relational integrity | MySQL 8, Prisma ORM |
+| **Data** | `database` | Durable storage, relational integrity | MySQL 8, Prisma ORM |
 | *Gateway (prod)* | `gateway` | Single public entrypoint, routing, edge rate-limit, gzip | Nginx 1.27 |
 | *Job* | `migrate` | Schema sync + optional demo seed, runs once per deploy | Prisma CLI |
 
@@ -21,24 +21,24 @@ flowchart LR
     subgraph host["Docker host"]
         direction LR
         subgraph fe["frontend network"]
-            gw["gateway<br/>Nginx :80<br/><i>prod only</i>"]
+            gw["gateway<br/>Nginx :8080<br/><i>prod only, published :80</i>"]
             client["client<br/>Next.js :3000"]
         end
         subgraph be["backend network"]
-            mysql[("mysql<br/>MySQL 8 :3306")]
+            database[("database<br/>MySQL 8 :3306")]
             migrate["migrate<br/>one-shot job"]
         end
         server["server<br/>Express API :4000"]
-        vol[("mysql_data<br/>named volume")]
+        vol[("neostore_mysql_data<br/>named volume")]
     end
 
     user -- "HTTP /" --> gw
     user -- "HTTP /api (REST + JWT)" --> gw
     gw -- "/" --> client
     gw -- "/api, /health" --> server
-    server -- "Prisma (TCP 3306)" --> mysql
-    migrate -- "prisma db push + seed" --> mysql
-    mysql --- vol
+    server -- "Prisma (TCP 3306)" --> database
+    migrate -- "prisma db push + seed" --> database
+    database --- vol
 
     server -.member of.- fe
     server -.member of.- be
@@ -46,9 +46,9 @@ flowchart LR
 
 Key points:
 
-- **The server is the only container on both networks.** The `client` (web tier) has no route to `mysql`. CI checks this on every run (`nc -z mysql 3306` from the client must fail).
+- **The server is the only container on both networks.** The `client` (web tier) has no route to `database`. CI checks this on every run (`nc -z database 3306` from the client must fail).
 - **The browser calls the API directly.** Most pages are client components, and `NEXT_PUBLIC_API_URL` is compiled into the JS bundle. In development the API URL is `http://localhost:4000/api`. In production it is the same origin (`https://shop.example.com/api`) through the Nginx gateway, so CORS never comes into play.
-- **Startup is ordered by health, not by sleep timers:** `mysql (healthy)` → `migrate (exited 0)` → `server (healthy)` → `client (healthy)` → `gateway`.
+- **Startup is ordered by health, not by sleep timers:** `database (healthy)` → `migrate (exited 0)` → `server (healthy)` → `client (healthy)` → `gateway`.
 
 ---
 
@@ -56,7 +56,7 @@ Key points:
 
 ```mermaid
 flowchart TD
-    A["mysql<br/>healthcheck: mysqladmin ping"] -->|service_healthy| B["migrate<br/>prisma db push → seed"]
+    A["database<br/>healthcheck: mysqladmin ping"] -->|service_healthy| B["migrate<br/>prisma db push → seed"]
     B -->|service_completed_successfully| C["server<br/>healthcheck: GET /health"]
     A -->|service_healthy| C
     C -->|service_healthy| D["client<br/>healthcheck: GET /"]
@@ -156,7 +156,8 @@ Design decisions:
 | --- | --- |
 | Network | Separate `frontend` / `backend` Docker networks. In prod only port 80 is published; DB and API stay internal |
 | Edge | Nginx: `server_tokens off`, security headers, 2 MB body cap, per-IP rate limit |
-| Container | Non-root `node` user, minimal Alpine images, no secrets baked into images, `.dockerignore` excludes `.env` |
+| Container | Non-root users (`node`, `nginx`), minimal Alpine images, no secrets baked into images, `.dockerignore` excludes `.env` |
+| Database | Dedicated least-privilege `MYSQL_USER` for the API; root is used only for admin tasks and backups |
 | API | Helmet headers, CORS allowlist, global + auth-route rate limiting, Zod validation on every input |
 | AuthN / AuthZ | bcrypt password hashes, signed JWT (Bearer), `USER` / `ADMIN` roles, `adminGuard` on `/api/admin/*` |
 | Data | Prisma parameterised queries (no SQL injection), DB credentials only through env vars |

@@ -15,7 +15,7 @@ A working foundation for a single-vendor store: **Express + Prisma + MySQL** RES
 | Database | MySQL 8 via Prisma ORM |
 | Auth | JWT (Bearer), bcrypt password hashing, role-based access (`USER` / `ADMIN`) |
 | Payments | Cash on Delivery (COD) |
-| Deployment | Docker Compose (mysql + migrate + api + web, optional Nginx gateway), GitHub Actions CI/CD |
+| Deployment | Docker Compose (database + migrate + server + client, Nginx gateway in production), GitHub Actions CI/CD |
 
 ---
 
@@ -71,6 +71,10 @@ For the production overlay (Nginx gateway), CI/CD and deployment, see the [root 
 
 ```
 app/
+├── docker-compose.yml              # dev stack
+├── docker-compose.prod.yml         # production overlay (+ gateway)
+├── database/                       # MySQL image: my.cnf, init grants, backup/restore scripts
+├── nginx/                          # Gateway image: nginx.conf + conf.d/default.conf
 ├── server/
 │   ├── prisma/schema.prisma        # All models & enums
 │   ├── prisma/seed.js              # Idempotent demo data

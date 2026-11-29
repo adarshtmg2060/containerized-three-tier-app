@@ -21,8 +21,12 @@ updates:
     directory: /app/client
     schedule: { interval: weekly }
 
-  - package-ecosystem: docker-compose
-    directory: /app
+  - package-ecosystem: docker
+    directory: /app/nginx
+    schedule: { interval: weekly }
+
+  - package-ecosystem: docker
+    directory: /app/database
     schedule: { interval: weekly }
 
   - package-ecosystem: github-actions

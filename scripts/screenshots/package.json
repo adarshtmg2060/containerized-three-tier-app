@@ -2,9 +2,10 @@
   "name": "neostore-screenshots",
   "private": true,
   "type": "module",
-  "description": "Captures README screenshots from a running NeoStore stack",
+  "description": "Captures README screenshots (app UI + docker output) from a running NeoStore stack",
   "scripts": {
-    "capture": "node capture.mjs"
+    "capture": "node capture.mjs",
+    "capture:docker": "node capture-docker.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.49.0"

@@ -2,7 +2,7 @@
 # CD — build, tag and publish images to GitHub Container Registry (GHCR),
 #      then (optionally) deploy to a Docker host over SSH.
 #
-#   push to main  → ghcr.io/<owner>/neostore-{server,client,migrate}:{sha-xxxxxxx, main, latest}
+#   push to main  → ghcr.io/<owner>/neostore-{server,client,migrate,gateway,database}:{sha-xxxxxxx, main, latest}
 #   tag v1.2.3    → … :1.2.3, :1.2
 #
 # Deployment is opt-in: set the repository variable DEPLOY_ENABLED=true and the
@@ -45,6 +45,12 @@ jobs:
           - image: neostore-client
             dockerfile: client/Dockerfile
             target: runtime
+          - image: neostore-gateway
+            dockerfile: nginx/Dockerfile
+            target: ''
+          - image: neostore-database
+            dockerfile: database/Dockerfile
+            target: ''
     steps:
       - uses: actions/checkout@v4
 
@@ -118,7 +124,7 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
-          source: app/docker-compose.yml,app/docker-compose.prod.yml,app/nginx/nginx.conf
+          source: app/docker-compose.yml,app/docker-compose.prod.yml,app/database/scripts
           target: ${{ vars.DEPLOY_PATH || '/opt/neostore' }}
           strip_components: 1
 
