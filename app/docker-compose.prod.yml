@@ -30,7 +30,7 @@ services:
     ports: !reset []
 
   gateway:
-    image: nginx:1.27-alpine
+    image: nginx:1.31-alpine
     restart: unless-stopped
     depends_on:
       client:
