@@ -5,7 +5,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ---------- 1. deps: install exact versions from the lockfile ----------------
-FROM node:20-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY client/package.json client/
@@ -14,7 +14,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci -w client --include-workspace-root=false --no-audit --no-fund
 
 # ---------- 2. builder: compile the production bundle ------------------------
-FROM node:20-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 # NEXT_PUBLIC_* values are inlined into the JS bundle at build time
 ARG NEXT_PUBLIC_API_URL=http://localhost:4000/api
@@ -26,7 +26,7 @@ COPY client/ ./client/
 RUN npm run build -w client
 
 # ---------- 3. runtime: minimal standalone server, non-root ------------------
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
